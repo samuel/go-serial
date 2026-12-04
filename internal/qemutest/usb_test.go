@@ -1,10 +1,11 @@
-//go:build qemu && linux
+//go:build qemu && (linux || freebsd)
 
 package qemutest
 
 import (
 	"context"
 	"errors"
+	"runtime"
 	"testing"
 	"time"
 
@@ -12,7 +13,8 @@ import (
 	"samuelks.com/serial/internal/cli"
 )
 
-// QEMU's usb-serial emulates an FTDI FT232BM (0403:6001), driven by ftdi_sio. In the usb
+// QEMU's usb-serial emulates an FTDI FT232BM (0403:6001), driven by ftdi_sio on Linux and uftdi
+// on FreeBSD. In the usb
 // scenario its chardev is a UDP socket sending to itself, so data loops back; in the hotplug
 // scenario the test adds and removes it over QMP.
 
@@ -41,8 +43,15 @@ func usbPort(t *testing.T) serial.PortInfo {
 func TestUSBPorts(t *testing.T) {
 	scenario(t, "usb")
 	p := usbPort(t)
-	if p.Driver != "ftdi_sio" || p.USB.Manufacturer != "QEMU" || p.USB.Product != "QEMU USB SERIAL" ||
-		p.USB.Interface != 0 || p.USB.SerialNumber == "" || p.USB.Location == "" {
+	ok := p.Driver == usbDriver && p.USB.Interface == 0 && p.USB.SerialNumber != "" && p.USB.Location != ""
+	switch runtime.GOOS {
+	case "linux":
+		ok = ok && p.USB.Manufacturer == "QEMU" && p.USB.Product == "QEMU USB SERIAL"
+	case "freebsd":
+		// FreeBSD reports no USB strings but the serial number; the description has them.
+		ok = ok && p.Description == "QEMU QEMU USB SERIAL"
+	}
+	if !ok {
 		t.Errorf("port = %+v, USB %+v", p, *p.USB)
 	}
 }
@@ -81,7 +90,8 @@ func TestUSBSpeed(t *testing.T) {
 			t.Errorf("SetMode(%d): %v", rate, err)
 		}
 	}
-	// The FT232BM's fastest rate is 3 Mbaud; ftdi_sio falls back to 9600 above it.
+	// The FT232BM's fastest rate is 3 Mbaud. Above it, ftdi_sio falls back to 9600 and uftdi
+	// returns ERANGE.
 	if err := p.SetMode(serial.Mode{BaudRate: 6000000}); !errors.Is(err, serial.ErrUnsupported) {
 		t.Errorf("SetMode(6000000) = %v, want ErrUnsupported", err)
 	}
@@ -101,11 +111,18 @@ func TestUSBFeatures(t *testing.T) {
 	if _, err := p.ModemStatus(); err != nil {
 		t.Errorf("ModemStatus: %v", err)
 	}
-	if err := p.SetLowLatency(true); err != nil {
+	if err := p.SetLowLatency(true); runtime.GOOS == "linux" && err != nil {
 		t.Errorf("SetLowLatency: %v", err)
+	} else if runtime.GOOS != "linux" && !errors.Is(err, serial.ErrUnsupported) {
+		t.Errorf("SetLowLatency = %v, want ErrUnsupported", err)
 	}
 	if err := p.Break(50 * time.Millisecond); err != nil {
 		t.Errorf("Break: %v", err)
+	}
+	if runtime.GOOS == "freebsd" {
+		// TIOCDRAIN waits while the driver reports the transmitter busy, and QEMU's FTDI
+		// status bytes never report it idle.
+		return
 	}
 	if _, err := p.Write(pattern(1000)); err != nil {
 		t.Fatal(err)

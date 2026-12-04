@@ -529,9 +529,19 @@ func (b *windowsBackend) WaitModemChange(ctx context.Context) (ModemStatus, erro
 	if err != nil {
 		return ModemStatus{}, err
 	}
-	defer windows.CloseHandle(stop) //nolint:errcheck // nothing to do on failure
-	// AfterFunc's stop waits for a running func, so stop isn't closed under it.
-	defer context.AfterFunc(ctx, func() { _ = windows.SetEvent(stop) })()
+	// AfterFunc's stop function doesn't wait for a callback that has started, so wait for it
+	// with done before closing the event it sets.
+	done := make(chan struct{})
+	stopAfter := context.AfterFunc(ctx, func() {
+		_ = windows.SetEvent(stop)
+		close(done)
+	})
+	defer func() {
+		if !stopAfter() {
+			<-done
+		}
+		_ = windows.CloseHandle(stop) //nolint:errcheck // nothing to do on failure
+	}()
 
 	op := b.mop
 	if err := windows.ResetEvent(op.ov.HEvent); err != nil {

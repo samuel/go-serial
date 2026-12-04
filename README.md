@@ -5,8 +5,8 @@ and OpenBSD, and it doesn't use cgo, so it builds with `CGO_ENABLED=0` (for exam
 [gokrazy](https://gokrazy.org)).
 
 **Status:** Linux, macOS, FreeBSD, and OpenBSD have a working termios backend, tested on
-real kernels (FreeBSD and OpenBSD in VMs with an emulated FTDI adapter). The Windows backend
-(overlapped I/O through the comm API) is complete but hasn't run on Windows yet. Any baud rate
+real kernels (FreeBSD in qemu-test, OpenBSD in a VM, both with an emulated FTDI adapter). The
+Windows backend (overlapped I/O through the comm API) is complete but hasn't run on Windows yet. Any baud rate
 works on Linux (if the driver can produce it to within 3%), macOS (through `IOSSIOSPEED`), and
 Windows (if the driver accepts it). `Ports` lists ports on every platform.
 
@@ -82,26 +82,29 @@ go test ./...
 scripts/check.sh   # goimports, go fix, tests, vet + build for every target, golangci-lint
 ```
 
-The unix tests run against a pty, so they need no hardware. To run them under a real Linux kernel
-on another architecture, use qemu-test:
+The unix tests run against a pty, so they need no hardware. To run them under a real Linux or
+FreeBSD kernel on another architecture, use qemu-test:
 
 ```sh
 qemu-test test -arch s390x -- -v .
+qemu-test test -os freebsd -arch amd64 -- -v .
 ```
 
 `run-qemu-tests.sh` runs the driver tests in `internal/qemutest` (build tag `qemu`) against
 QEMU-emulated hardware: a 16550 UART looped back to itself, two cross-connected UARTs, an
-emulated FTDI adapter (`ftdi_sio`), and that adapter plugged and unplugged while a read is
-pending. `ARCHES` runs it on several architectures:
+emulated FTDI adapter (`ftdi_sio` on Linux, `uftdi` on FreeBSD), and that adapter plugged and
+unplugged while a read is pending. `ARCHES` and `OSES` select the guests:
 
 ```sh
 ./run-qemu-tests.sh
 ARCHES="amd64 arm64 ppc64 s390x" ./run-qemu-tests.sh
+OSES="linux freebsd" ARCHES="amd64 arm64" ./run-qemu-tests.sh
 ```
 
 QEMU can't check real baud timing or most modem-line behavior: its chardevs carry only data,
-so the UART tests reach DTR/RTS → DSR/CTS through the 8250's own loopback mode, and RTS/CTS
-flow control, DCD and RI need hardware.
+so the Linux UART tests reach DTR/RTS → DSR/CTS through the 8250's own loopback mode, and RTS/CTS
+flow control, DCD and RI need hardware. FreeBSD has no driver for QEMU's PCI UART, so its UART
+scenarios use ISA UARTs and run only on amd64.
 
 Hardware tests run against a real port. They only read, so any device can be attached:
 

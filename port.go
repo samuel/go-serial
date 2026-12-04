@@ -88,9 +88,10 @@ func Open(name string, mode Mode) (*Port, error) {
 	return o.Open(context.Background(), name, mode)
 }
 
-// Open opens the named port with the given mode and these options. Canceling ctx aborts an open
-// that is still in progress; it has no effect on the port once Open returns. A nil receiver
-// means the default options.
+// Open opens the named port with the given mode and these options. Canceling ctx makes Open
+// return ctx's error without waiting for an open that is still in progress; if the driver's open
+// then completes, the port is closed. Until it does, the port may still be busy. Canceling has no
+// effect on the port once Open returns. A nil receiver means the default options.
 func (o *Options) Open(ctx context.Context, name string, mode Mode) (*Port, error) {
 	if o == nil {
 		o = &Options{}
@@ -102,11 +103,40 @@ func (o *Options) Open(ctx context.Context, name string, mode Mode) (*Port, erro
 	if err := ctx.Err(); err != nil {
 		return nil, wrapErr("open", name, err)
 	}
-	b, err := openBackend(ctx, name, mode, o)
+	b, err := openCancelable(ctx, func() (backend, error) { return openBackend(ctx, name, mode, o) })
 	if err != nil {
 		return nil, wrapErr("open", name, err)
 	}
 	return newPort(name, mode, b), nil
+}
+
+// openCancelable runs open in a goroutine, so ctx can end the wait: a driver's open can block, and
+// the system call can't be interrupted. If ctx ends first, the backend open returns later is
+// closed.
+func openCancelable(ctx context.Context, open func() (backend, error)) (backend, error) {
+	if ctx.Done() == nil {
+		return open()
+	}
+	type result struct {
+		b   backend
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		b, err := open()
+		ch <- result{b, err}
+	}()
+	select {
+	case r := <-ch:
+		return r.b, r.err
+	case <-ctx.Done():
+		go func() {
+			if r := <-ch; r.err == nil {
+				_ = r.b.Close() //nolint:errcheck // nobody is left to report it to
+			}
+		}()
+		return nil, ctx.Err()
+	}
 }
 
 func newPort(name string, mode Mode, b backend) *Port {

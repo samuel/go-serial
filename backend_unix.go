@@ -34,39 +34,94 @@ type unixBackend struct {
 	readDeadline time.Time // the caller's; used only when hangupPoll is set
 }
 
-func openBackend(_ context.Context, name string, mode Mode, o *Options) (backend, error) {
-	// O_NONBLOCK keeps open from waiting for DCD, and lets the poller manage the fd.
-	fd, err := unix.Open(name, unix.O_RDWR|unix.O_NOCTTY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-	// A USB serial driver's open can sleep (FreeBSD's ucom does), and the runtime's signals
-	// interrupt it.
-	for errors.Is(err, unix.EINTR) {
-		fd, err = unix.Open(name, unix.O_RDWR|unix.O_NOCTTY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+func openBackend(ctx context.Context, name string, mode Mode, o *Options) (backend, error) {
+	for {
+		// After a cancel, Open has stopped waiting, so stop retrying.
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		// O_NONBLOCK keeps open from waiting for DCD, and lets the poller manage the fd.
+		fd, err := unix.Open(name, unix.O_RDWR|unix.O_NOCTTY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+		if errors.Is(err, unix.EINTR) {
+			continue // see ignoringEINTR
+		}
+		if err != nil {
+			return nil, mapOpenErr(err)
+		}
+		b, err := setupBackend(fd, name, mode, o)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		return b, nil
 	}
-	if err != nil {
-		return nil, mapOpenErr(err)
+}
+
+// ignoringEINTR runs f until it fails with something other than EINTR. A USB serial driver's
+// open and ioctls can sleep on USB transfers (FreeBSD's ucom does), and the runtime's signals
+// interrupt them. The tty ioctls used here are safe to repeat.
+func ignoringEINTR(f func() error) error {
+	for {
+		if err := f(); !errors.Is(err, unix.EINTR) {
+			return err
+		}
 	}
-	b, err := setupBackend(fd, name, mode, o)
-	if err != nil {
+}
+
+// setupBackend configures an open tty fd and takes ownership of it: the returned backend owns fd,
+// and on failure fd is closed.
+func setupBackend(fd int, name string, mode Mode, o *Options) (*unixBackend, error) {
+	if err := configureTTY(fd, mode, o); err != nil {
 		_ = unix.Close(fd) // the setup error is the one to report
 		return nil, err
 	}
+
+	// os.NewFile registers a non-blocking fd with the poller. From here on, f owns fd.
+	f := os.NewFile(uintptr(fd), name)
+	if f == nil {
+		return nil, errors.New("invalid file descriptor")
+	}
+	fail := func(err error) (*unixBackend, error) {
+		if !o.Shared {
+			releaseExclusive(fd)
+		}
+		_ = f.Close() //nolint:errcheck // reporting the setup error
+		return nil, err
+	}
+	if err := f.SetReadDeadline(time.Time{}); err != nil {
+		// The poller rejected the fd, so reads would fail with EAGAIN.
+		return fail(fmt.Errorf("poller unavailable for tty: %w", err))
+	}
+	rc, err := f.SyscallConn()
+	if err != nil {
+		return fail(err)
+	}
+	b := &unixBackend{f: f, rc: rc, exclusive: !o.Shared, rate: mode.BaudRate}
+	b.charTime.Store(int64(charTime(mode)))
 	return b, nil
 }
 
-// setupBackend configures an open tty fd. On success the returned backend owns fd.
-func setupBackend(fd int, name string, mode Mode, o *Options) (*unixBackend, error) {
+// configureTTY sets exclusive access, raw mode, mode, and the initial modem lines on fd. If a step
+// after TIOCEXCL fails, it clears TIOCEXCL again.
+func configureTTY(fd int, mode Mode, o *Options) (err error) {
 	t, err := unix.IoctlGetTermios(fd, ioctlGetTermios)
 	if err != nil {
 		if errors.Is(err, unix.ENOTTY) || errors.Is(err, unix.ENODEV) {
-			return nil, fmt.Errorf("%w: %w", ErrNotSerial, err)
+			return fmt.Errorf("%w: %w", ErrNotSerial, err)
 		}
-		return nil, err
+		return err
 	}
-	exclusive := !o.Shared
-	if exclusive {
+	if !o.Shared {
 		if err := unix.IoctlSetInt(fd, unix.TIOCEXCL, 0); err != nil {
-			return nil, fmt.Errorf("exclusive access: %w", err)
+			return fmt.Errorf("exclusive access: %w", err)
 		}
+		defer func() {
+			if err != nil {
+				releaseExclusive(fd)
+			}
+		}()
 	}
 	makeRaw(t)
 	if o.HangupOnClose != nil {
@@ -77,40 +132,28 @@ func setupBackend(fd int, name string, mode Mode, o *Options) (*unixBackend, err
 		}
 	}
 	if err := applyMode(t, mode); err != nil {
-		return nil, err
+		return err
 	}
 	if err := setTermios(fd, t, mode.BaudRate); err != nil {
-		return nil, mapIoctlErr(err)
+		return mapIoctlErr(err)
 	}
 	if o.DTR != nil {
 		if err := setModemLine(fd, unix.TIOCM_DTR, *o.DTR); err != nil {
-			return nil, fmt.Errorf("set DTR: %w", err)
+			return fmt.Errorf("set DTR: %w", err)
 		}
 	}
 	if o.RTS != nil {
 		if err := setModemLine(fd, unix.TIOCM_RTS, *o.RTS); err != nil {
-			return nil, fmt.Errorf("set RTS: %w", err)
+			return fmt.Errorf("set RTS: %w", err)
 		}
 	}
+	return nil
+}
 
-	// os.NewFile registers a non-blocking fd with the poller.
-	f := os.NewFile(uintptr(fd), name)
-	if f == nil {
-		return nil, errors.New("invalid file descriptor")
-	}
-	if err := f.SetReadDeadline(time.Time{}); err != nil {
-		// The poller rejected the fd, so reads would fail with EAGAIN.
-		_ = f.Close() //nolint:errcheck // reporting why the port can't be used
-		return nil, fmt.Errorf("poller unavailable for tty: %w", err)
-	}
-	rc, err := f.SyscallConn()
-	if err != nil {
-		_ = f.Close() //nolint:errcheck // reporting the SyscallConn error
-		return nil, err
-	}
-	b := &unixBackend{f: f, rc: rc, exclusive: exclusive, rate: mode.BaudRate}
-	b.charTime.Store(int64(charTime(mode)))
-	return b, nil
+// releaseExclusive clears TIOCEXCL after a failed open. Closing the fd doesn't clear it while
+// something else holds the tty open (another shared open, or a pty's master).
+func releaseExclusive(fd int) {
+	_ = unix.IoctlSetInt(fd, unix.TIOCNXCL, 0) //nolint:errcheck // the setup error is the one to report
 }
 
 func (b *unixBackend) Read(p []byte) (int, error) {
@@ -390,7 +433,7 @@ func (b *unixBackend) SyscallConn() (syscall.RawConn, error) {
 // control runs f with the fd and maps its error.
 func (b *unixBackend) control(f func(fd int) error) error {
 	var ferr error
-	err := b.rc.Control(func(fd uintptr) { ferr = f(int(fd)) })
+	err := b.rc.Control(func(fd uintptr) { ferr = ignoringEINTR(func() error { return f(int(fd)) }) })
 	if err != nil {
 		if b.closed.Load() {
 			return os.ErrClosed
@@ -402,11 +445,17 @@ func (b *unixBackend) control(f func(fd int) error) error {
 
 // setTermios sets t, whose speed setSpeed set for rate, then finishes the speed: on Linux it
 // checks the rate the driver set, and on macOS it sets a non-standard rate with IOSSIOSPEED.
+// EINVAL and ERANGE mean the driver rejected the mode, such as a rate it can't produce (the BSDs
+// check rates in TIOCSETA), and become ErrUnsupported.
 func setTermios(fd int, t *unix.Termios, rate int) error {
-	if err := unix.IoctlSetTermios(fd, ioctlSetTermios, t); err != nil {
-		return err
+	err := unix.IoctlSetTermios(fd, ioctlSetTermios, t)
+	if err == nil {
+		err = finishSpeed(fd, rate)
 	}
-	return finishSpeed(fd, rate)
+	if errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ERANGE) {
+		return fmt.Errorf("%w: %w", ErrUnsupported, err)
+	}
+	return err
 }
 
 // makeRaw sets t for raw byte transfer, as cfmakeraw does, and ignores the modem control lines

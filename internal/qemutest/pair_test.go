@@ -1,4 +1,4 @@
-//go:build qemu && linux
+//go:build qemu && (linux || freebsd)
 
 package qemutest
 
@@ -10,8 +10,8 @@ import (
 	"samuelks.com/serial"
 )
 
-// The pair scenario has a pci-serial-2x whose two UARTs are cross-connected through UDP
-// chardevs. QEMU chardevs carry only data, so the modem lines aren't connected.
+// The pair scenario has two UARTs (a pci-serial-2x on Linux, two isa-serial on FreeBSD)
+// cross-connected through UDP chardevs. QEMU chardevs carry only data, so the modem lines aren't connected.
 
 func TestPairBothWays(t *testing.T) {
 	scenario(t, "pair")

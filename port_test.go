@@ -249,3 +249,53 @@ func TestPortOptionalFeatures(t *testing.T) {
 		t.Errorf("SetRS485(negative delay) = %v, want a validation error", err)
 	}
 }
+
+func TestOpenCancelable(t *testing.T) {
+	// A completed open is returned as is.
+	f := &fakeBackend{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	b, err := openCancelable(ctx, func() (backend, error) { return f, nil })
+	if err != nil || b != f {
+		t.Fatalf("openCancelable = %v, %v", b, err)
+	}
+
+	// Canceling ends the wait for a blocked open, and the port it opens later is closed.
+	release := make(chan struct{})
+	closed := make(chan struct{})
+	ctx, cancel = context.WithCancel(context.Background())
+	errc := make(chan error, 1)
+	go func() {
+		_, err := openCancelable(ctx, func() (backend, error) {
+			<-release
+			return &closeNotifier{closed: closed}, nil
+		})
+		errc <- err
+	}()
+	cancel()
+	select {
+	case err := <-errc:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("openCancelable after cancel = %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancel didn't end the wait for a blocked open")
+	}
+	close(release)
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the abandoned open's port wasn't closed")
+	}
+}
+
+// closeNotifier is a backend that reports Close on a channel.
+type closeNotifier struct {
+	fakeBackend
+	closed chan struct{}
+}
+
+func (c *closeNotifier) Close() error {
+	close(c.closed)
+	return nil
+}

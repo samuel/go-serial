@@ -1,4 +1,4 @@
-//go:build qemu && linux
+//go:build qemu && (linux || freebsd)
 
 package qemutest
 

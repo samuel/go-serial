@@ -2,18 +2,20 @@
 #
 # run-qemu-tests.sh — run the serial driver tests in QEMU VMs with qemu-test.
 #
-# The tests in internal/qemutest (build tag qemu) run against the Linux kernel's 8250 and
-# ftdi_sio drivers on QEMU-emulated devices. Each scenario boots one VM with the devices it
-# needs and sets SERIAL_QEMU_SCENARIO, so the other scenarios' tests skip. No Linux host and no
-# hardware are needed; this runs from macOS too.
+# The tests in internal/qemutest (build tag qemu) run against the kernel's serial drivers on
+# QEMU-emulated devices: the 8250 and ftdi_sio on Linux, uart and uftdi on FreeBSD. Each
+# scenario boots one VM with the devices it needs and sets SERIAL_QEMU_SCENARIO, so the other
+# scenarios' tests skip. No Linux or FreeBSD host and no hardware are needed; this runs from
+# macOS too.
 #
 # Scenarios:
-#   uart     one pci-serial UART whose chardev is a UDP socket sending to itself, so TX loops
-#            back to RX: data, speeds, queues, modem lines (through the 8250's loopback mode)
-#   pair     pci-serial-2x with its two UARTs cross-connected through UDP chardevs: data both
-#            ways, XON/XOFF
+#   uart     one 16550 UART (pci-serial on Linux, isa-serial on FreeBSD) whose chardev is a UDP
+#            socket sending to itself, so TX loops back to RX: data, speeds, queues, and on Linux
+#            modem lines (through the 8250's loopback mode)
+#   pair     two UARTs (pci-serial-2x on Linux, two isa-serial on FreeBSD) cross-connected
+#            through UDP chardevs: data both ways, XON/XOFF
 #   usb      qemu-xhci + usb-serial (an emulated FTDI FT232BM) with a UDP loopback chardev:
-#            enumeration, data, speeds through ftdi_sio
+#            enumeration, data, speeds through ftdi_sio or uftdi
 #   hotplug  qemu-xhci only; the test adds and removes usb-serial over QMP
 #
 # Usage:
@@ -25,11 +27,15 @@
 #   ./run-qemu-tests.sh -v                   # verbose qemu-test (boot console) output
 #   ./run-qemu-tests.sh -- -run TestHotplug
 #
-# Select scenarios with SCENARIOS (space-separated), and run several architectures with ARCHES:
+# Select scenarios with SCENARIOS (space-separated), guest OSes with OSES (linux, freebsd;
+# default linux), and architectures with ARCHES:
 #   SCENARIOS="uart pair" ./run-qemu-tests.sh
 #   ARCHES="amd64 arm64 ppc64 s390x" ./run-qemu-tests.sh
-# The script skips what an architecture can't run: s390x has no 8250, loong64's pci-serial
-# doesn't work, and the arm and riscv64 kernels have no ftdi_sio.
+#   OSES="linux freebsd" ARCHES="amd64 arm64" ./run-qemu-tests.sh
+# The script skips what a guest can't run: on Linux, s390x has no 8250, loong64's pci-serial
+# doesn't work, and the arm and riscv64 kernels have no ftdi_sio; FreeBSD has no driver for
+# pci-serial, so its UART scenarios need isa-serial and run only on amd64. FreeBSD guests are
+# amd64 and arm64 only.
 #
 # The UDP chardevs use host ports from BASE_PORT (default: random in 40000-59999) upward.
 #
@@ -80,17 +86,25 @@ udp_loop() {
 	port=$((port + 1))
 }
 
+# udp_pair: sets chardev_a and chardev_b to chardevs ca and cb that send to each other.
+udp_pair() {
+	local a=$port b=$((port + 1))
+	port=$((port + 2))
+	chardev_a="-chardev udp,id=ca,host=127.0.0.1,port=$b,localaddr=127.0.0.1,localport=$a"
+	chardev_b="-chardev udp,id=cb,host=127.0.0.1,port=$a,localaddr=127.0.0.1,localport=$b"
+}
+
 declare -i FAILED=0
 declare -a RESULTS=()
 
-# run ARCH SCENARIO [qemu-test flags...]
+# run OS ARCH SCENARIO [qemu-test flags...]
 run() {
-	local arch="$1" name="$2"
-	shift 2
+	local os="$1" arch="$2" name="$3"
+	shift 3
 	# ${X[@]+...} guards the empty-array expansion on bash 3.2 (macOS) under set -u.
-	local -a cmd=(qemu-test test ${arch:+-arch "$arch"} -env "SERIAL_QEMU_SCENARIO=$name" "$@"
+	local -a cmd=(qemu-test test -os "$os" -arch "$arch" -env "SERIAL_QEMU_SCENARIO=$name" "$@"
 		${VM_EXTRA[@]+"${VM_EXTRA[@]}"} -- -tags qemu -count 1 -v ${GO_EXTRA[@]+"${GO_EXTRA[@]}"} "$PKG")
-	local label="${arch:-default} $name"
+	local label="$os/$arch $name"
 	echo
 	echo "==> [$label] starting"
 	printf '    '
@@ -107,60 +121,128 @@ run() {
 }
 
 SCENARIOS="${SCENARIOS:-uart pair usb hotplug}"
-ARCHES="${ARCHES:-}"
+OSES="${OSES:-linux}"
+ARCHES="${ARCHES:-$(go env GOARCH)}"
 
-for arch in ${ARCHES:-""}; do
-	for s in $SCENARIOS; do
-		case "$arch/$s" in
-		s390x/uart | s390x/pair)
-			RESULTS+=("SKIP  $arch $s (no 8250)")
-			continue
-			;;
-		loong64/uart | loong64/pair)
-			# The 8250 finds no UART behind pci-serial's I/O BAR, and open fails with EIO.
-			RESULTS+=("SKIP  $arch $s (pci-serial doesn't work)")
-			continue
-			;;
-		arm/usb | arm/hotplug | riscv64/usb | riscv64/hotplug)
-			# The arm and riscv64 bundles use the Debian installer's module set.
-			RESULTS+=("SKIP  $arch $s (kernel has no ftdi_sio)")
-			continue
-			;;
-		esac
-		case "$s" in
-		uart)
-			udp_loop lb
-			run "$arch" uart -module 8250_pci \
-				-qemu.arg "$chardev" \
-				-qemu.device pci-serial,chardev=lb
-			;;
-		pair)
-			a=$port
-			b=$((port + 1))
-			port=$((port + 2))
-			run "$arch" pair -module 8250_pci \
-				-qemu.arg "-chardev udp,id=ca,host=127.0.0.1,port=$b,localaddr=127.0.0.1,localport=$a" \
-				-qemu.arg "-chardev udp,id=cb,host=127.0.0.1,port=$a,localaddr=127.0.0.1,localport=$b" \
-				-qemu.device pci-serial-2x,chardev1=ca,chardev2=cb
-			;;
-		usb)
-			udp_loop lb
-			run "$arch" usb -module xhci_pci -module ftdi_sio \
-				-qemu.arg "$chardev" \
-				-qemu.device qemu-xhci,id=xhci \
-				-qemu.device usb-serial,bus=xhci.0,chardev=lb,always-plugged=on
-			;;
-		hotplug)
-			udp_loop hp
-			run "$arch" hotplug -module xhci_pci -module ftdi_sio \
-				-qemu.arg "$chardev" \
-				-qemu.device qemu-xhci,id=xhci
-			;;
-		*)
-			echo "error: unknown scenario '$s' (valid: uart pair usb hotplug)" >&2
-			exit 2
-			;;
-		esac
+# linux_scenario ARCH SCENARIO
+linux_scenario() {
+	local arch="$1" s="$2"
+	case "$arch/$s" in
+	s390x/uart | s390x/pair)
+		RESULTS+=("SKIP  linux/$arch $s (no 8250)")
+		return
+		;;
+	loong64/uart | loong64/pair)
+		# The 8250 finds no UART behind pci-serial's I/O BAR, and open fails with EIO.
+		RESULTS+=("SKIP  linux/$arch $s (pci-serial doesn't work)")
+		return
+		;;
+	arm/usb | arm/hotplug | riscv64/usb | riscv64/hotplug)
+		# The arm and riscv64 bundles use the Debian installer's module set.
+		RESULTS+=("SKIP  linux/$arch $s (kernel has no ftdi_sio)")
+		return
+		;;
+	esac
+	case "$s" in
+	uart)
+		udp_loop lb
+		run linux "$arch" uart -module 8250_pci \
+			-qemu.arg "$chardev" \
+			-qemu.device pci-serial,chardev=lb
+		;;
+	pair)
+		udp_pair
+		run linux "$arch" pair -module 8250_pci \
+			-qemu.arg "$chardev_a" -qemu.arg "$chardev_b" \
+			-qemu.device pci-serial-2x,chardev1=ca,chardev2=cb
+		;;
+	usb)
+		udp_loop lb
+		run linux "$arch" usb -module xhci_pci -module ftdi_sio \
+			-qemu.arg "$chardev" \
+			-qemu.device qemu-xhci,id=xhci \
+			-qemu.device usb-serial,bus=xhci.0,chardev=lb,always-plugged=on
+		;;
+	hotplug)
+		udp_loop hp
+		run linux "$arch" hotplug -module xhci_pci -module ftdi_sio \
+			-qemu.arg "$chardev" \
+			-qemu.device qemu-xhci,id=xhci
+		;;
+	esac
+}
+
+# freebsd_scenario ARCH SCENARIO
+freebsd_scenario() {
+	local arch="$1" s="$2"
+	case "$arch" in
+	amd64 | arm64) ;;
+	*)
+		RESULTS+=("SKIP  freebsd/$arch $s (no FreeBSD guest)")
+		return
+		;;
+	esac
+	case "$arch/$s" in
+	arm64/uart | arm64/pair)
+		RESULTS+=("SKIP  freebsd/$arch $s (no driver for pci-serial, no ISA bus)")
+		return
+		;;
+	esac
+	# The ISA UARTs sit outside the four standard COM addresses: edk2 uses every UART it finds
+	# there as a console, and its own output looping back reads as a key press that stops the
+	# boot. FreeBSD finds them through ACPI. IRQ 4 is the console's.
+	case "$s" in
+	uart)
+		udp_loop lb
+		run freebsd "$arch" uart \
+			-qemu.arg "$chardev" \
+			-qemu.device isa-serial,chardev=lb,iobase=0x2a0,irq=3
+		;;
+	pair)
+		udp_pair
+		run freebsd "$arch" pair \
+			-qemu.arg "$chardev_a" -qemu.arg "$chardev_b" \
+			-qemu.device isa-serial,chardev=ca,iobase=0x2a0,irq=3 \
+			-qemu.device isa-serial,chardev=cb,iobase=0x2a8,irq=5
+		;;
+	usb)
+		udp_loop lb
+		run freebsd "$arch" usb -module uftdi \
+			-qemu.arg "$chardev" \
+			-qemu.device qemu-xhci,id=xhci \
+			-qemu.device usb-serial,bus=xhci.0,chardev=lb,always-plugged=on
+		;;
+	hotplug)
+		udp_loop hp
+		run freebsd "$arch" hotplug -module uftdi \
+			-qemu.arg "$chardev" \
+			-qemu.device qemu-xhci,id=xhci
+		;;
+	esac
+}
+
+for s in $SCENARIOS; do
+	case "$s" in
+	uart | pair | usb | hotplug) ;;
+	*)
+		echo "error: unknown scenario '$s' (valid: uart pair usb hotplug)" >&2
+		exit 2
+		;;
+	esac
+done
+
+for os in $OSES; do
+	case "$os" in
+	linux | freebsd) ;;
+	*)
+		echo "error: unknown OS '$os' (valid: linux freebsd)" >&2
+		exit 2
+		;;
+	esac
+	for arch in $ARCHES; do
+		for s in $SCENARIOS; do
+			"${os}_scenario" "$arch" "$s"
+		done
 	done
 done
 

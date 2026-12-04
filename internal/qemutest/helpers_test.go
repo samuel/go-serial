@@ -1,4 +1,4 @@
-//go:build qemu && linux
+//go:build qemu && (linux || freebsd)
 
 package qemutest
 
@@ -8,9 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -25,54 +22,12 @@ func scenario(t *testing.T, name string) {
 	}
 }
 
-// QEMU's PCI 16550 devices (vendor 1b36): pci-serial, pci-serial-2x and pci-serial-4x.
-var qemuPCISerial = []string{"0x0002", "0x0003", "0x0004"}
-
-// pciSerialPorts returns the device paths of the UARTs on QEMU PCI serial cards, in port order.
-// The console UART uses the same driver, so the ports are found by PCI ID.
-func pciSerialPorts(t *testing.T) []string {
-	t.Helper()
-	devs, err := filepath.Glob("/sys/bus/pci/devices/*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var paths []string
-	for _, dev := range devs {
-		if readSysfs(dev, "vendor") != "0x1b36" || !slices.Contains(qemuPCISerial, readSysfs(dev, "device")) {
-			continue
-		}
-		// .../0000:00:05.0/0000:00:05.0:0/0000:00:05.0:0.<n>/tty/ttyS<m>
-		ttys, err := filepath.Glob(filepath.Join(dev, "*", "*", "tty", "*"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		slices.SortFunc(ttys, func(a, b string) int {
-			return strings.Compare(filepath.Dir(filepath.Dir(a)), filepath.Dir(filepath.Dir(b)))
-		})
-		for _, tty := range ttys {
-			// Some machines (amd64) reach the same tty through two sysfs paths.
-			if p := "/dev/" + filepath.Base(tty); !slices.Contains(paths, p) {
-				paths = append(paths, p)
-			}
-		}
-	}
-	return paths
-}
-
-func readSysfs(dir, name string) string {
-	b, err := os.ReadFile(filepath.Join(dir, name))
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(b))
-}
-
-// needPorts returns the QEMU PCI serial ports, failing unless there are n.
+// needPorts returns the scenario's UARTs, failing unless there are n.
 func needPorts(t *testing.T, n int) []string {
 	t.Helper()
-	ports := pciSerialPorts(t)
+	ports := uartPorts(t)
 	if len(ports) != n {
-		t.Fatalf("found QEMU PCI serial ports %v, want %d", ports, n)
+		t.Fatalf("found UARTs %v, want %d", ports, n)
 	}
 	return ports
 }
@@ -116,11 +71,14 @@ func readN(t *testing.T, p *serial.Port, n int, d time.Duration) []byte {
 // on the 16550) loses data once the host's socket buffer fills; small chunks stay under that.
 const chunkSize = 1024
 
-// roundTrip writes data to w and checks that r receives it, a chunk at a time.
+// roundTrip writes data to w and checks that r receives it, a chunk at a time. QEMU's 16550
+// doesn't model the baud rate's timing, so a chunk arrives at once, and FreeBSD's tty input
+// queue holds only about rate/5 bytes; chunks stay under rate/10.
 func roundTrip(t *testing.T, w, r *serial.Port, data []byte, d time.Duration) {
 	t.Helper()
-	for off := 0; off < len(data); off += chunkSize {
-		chunk := data[off:min(off+chunkSize, len(data))]
+	size := min(chunkSize, max(r.Mode().BaudRate/10, 1))
+	for off := 0; off < len(data); off += size {
+		chunk := data[off:min(off+size, len(data))]
 		if _, err := w.Write(chunk); err != nil {
 			t.Fatalf("write: %v", err)
 		}

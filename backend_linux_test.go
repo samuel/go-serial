@@ -1,12 +1,15 @@
 package serial
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
+
+	"samuelks.com/serial/internal/ptytest"
 )
 
 func TestLinuxStructSizes(t *testing.T) {
@@ -114,5 +117,29 @@ func TestLinuxPtyExtras(t *testing.T) {
 	}
 	if err := p.SetLowLatency(true); err != nil && !errors.Is(err, ErrUnsupported) {
 		t.Errorf("SetLowLatency = %v, want nil or ErrUnsupported", err)
+	}
+}
+
+// TestLinuxSetupFailureReleasesExclusive checks that an open that fails after TIOCEXCL clears it.
+// The pty master keeps the tty alive, so the flag would outlast the failed open's fd.
+func TestLinuxSetupFailureReleasesExclusive(t *testing.T) {
+	_, name := ptytest.Open(t)
+	on := true
+	o := &Options{DTR: &on} // Linux ptys have no modem lines, so this step fails
+	if p, err := o.Open(context.Background(), name, Mode{BaudRate: 9600}); err == nil {
+		_ = p.Close() //nolint:errcheck // test cleanup
+		t.Fatal("Open with DTR on a pty succeeded")
+	}
+	fd, err := unix.Open(name, unix.O_RDWR|unix.O_NOCTTY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("open after failed Open: %v", err) // EBUSY if still exclusive
+	}
+	defer unix.Close(fd) //nolint:errcheck // test cleanup
+	excl, err := unix.IoctlGetInt(fd, unix.TIOCGEXCL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if excl != 0 {
+		t.Error("port still exclusive after failed Open")
 	}
 }

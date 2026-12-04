@@ -1,4 +1,4 @@
-//go:build qemu && linux
+//go:build qemu && (linux || freebsd)
 
 package qemutest
 
@@ -6,17 +6,16 @@ import (
 	"context"
 	"errors"
 	"os"
+	"runtime"
 	"testing"
 	"time"
-
-	"golang.org/x/sys/unix"
 
 	"samuelks.com/serial"
 )
 
-// The uart scenario has one pci-serial UART whose chardev is a UDP socket sending to itself, so
-// everything the UART transmits comes back to its receiver. QEMU's 16550 doesn't model the baud
-// rate's timing.
+// The uart scenario has one 16550 UART (pci-serial on Linux, isa-serial on FreeBSD) whose chardev
+// is a UDP socket sending to itself, so everything the UART transmits comes back to its receiver.
+// QEMU's 16550 doesn't model the baud rate's timing.
 
 func TestUARTLoopback(t *testing.T) {
 	scenario(t, "uart")
@@ -40,69 +39,6 @@ func TestUARTLoopback(t *testing.T) {
 	}
 }
 
-// tiocmLoop is TIOCM_LOOP, the 8250's internal loopback (MCR bit 4): DTR drives DSR, RTS
-// drives CTS, OUT1 drives RI, and OUT2 drives DCD.
-const tiocmLoop = 0x8000
-
-func setLoop(t *testing.T, p *serial.Port, on bool) {
-	t.Helper()
-	rc, err := p.SyscallConn()
-	if err != nil {
-		t.Fatal(err)
-	}
-	req := uint(unix.TIOCMBIC)
-	if on {
-		req = unix.TIOCMBIS
-	}
-	var ierr error
-	if err := rc.Control(func(fd uintptr) { ierr = unix.IoctlSetPointerInt(int(fd), req, tiocmLoop) }); err != nil {
-		t.Fatal(err)
-	}
-	if ierr != nil {
-		t.Fatalf("TIOCM_LOOP: %v", ierr)
-	}
-}
-
-func TestUARTModemLines(t *testing.T) {
-	scenario(t, "uart")
-	p := open(t, needPorts(t, 1)[0], serial.Mode{BaudRate: 115200})
-	setLoop(t, p, true)
-	t.Cleanup(func() { setLoop(t, p, false) })
-
-	for _, s := range []struct{ dtr, rts bool }{{true, true}, {false, true}, {true, false}, {false, false}} {
-		if err := p.SetDTR(s.dtr); err != nil {
-			t.Fatal(err)
-		}
-		if err := p.SetRTS(s.rts); err != nil {
-			t.Fatal(err)
-		}
-		st, err := p.ModemStatus()
-		if err != nil {
-			t.Fatal(err)
-		}
-		// Linux keeps OUT2 on (it gates the 8250's interrupt), so DCD reads on in loopback.
-		if want := (serial.ModemStatus{DSR: s.dtr, CTS: s.rts, DCD: true}); st != want {
-			t.Errorf("DTR %v RTS %v: status %+v, want %+v", s.dtr, s.rts, st, want)
-		}
-	}
-
-	// The port is CLOCAL without flow control, so the 8250 doesn't count transitions and
-	// WaitModemChange has to see the lines change.
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	go func() {
-		time.Sleep(100 * time.Millisecond)
-		_ = p.SetDTR(true) //nolint:errcheck // the wait below fails if it didn't work
-	}()
-	st, err := p.WaitModemChange(ctx)
-	if err != nil {
-		t.Fatalf("WaitModemChange: %v", err)
-	}
-	if !st.DSR {
-		t.Errorf("WaitModemChange = %+v, want DSR on", st)
-	}
-}
-
 func TestUARTSpeed(t *testing.T) {
 	scenario(t, "uart")
 	p := open(t, needPorts(t, 1)[0], serial.Mode{BaudRate: 9600})
@@ -111,9 +47,10 @@ func TestUARTSpeed(t *testing.T) {
 			t.Errorf("SetMode(%d): %v", rate, err)
 		}
 	}
-	// QEMU's pci-serial has a 1.8432 MHz clock, so 115200 is the fastest rate. Linux falls
-	// back to the old rate for faster ones, which the readback catches. (Rates in range are
-	// never refused: the 8250 driver reports the rate asked for, not the one its divisor makes.)
+	// QEMU's 16550 has a 1.8432 MHz clock, so 115200 is the fastest rate. Linux falls back to
+	// the old rate for faster ones, which the readback catches, and FreeBSD returns EINVAL.
+	// (Rates in range are never refused: the 8250 driver reports the rate asked for, not the
+	// one its divisor makes.)
 	for _, rate := range []int{230400, 1000000} {
 		if err := p.SetMode(serial.Mode{BaudRate: rate}); !errors.Is(err, serial.ErrUnsupported) {
 			t.Errorf("SetMode(%d) = %v, want ErrUnsupported", rate, err)
@@ -158,6 +95,16 @@ func TestUARTFeatures(t *testing.T) {
 	p := open(t, needPorts(t, 1)[0], serial.Mode{BaudRate: 115200})
 	if err := p.Break(50 * time.Millisecond); err != nil {
 		t.Errorf("Break: %v", err)
+	}
+	if runtime.GOOS != "linux" {
+		// Low latency and RS-485 are Linux features.
+		if err := p.SetLowLatency(true); !errors.Is(err, serial.ErrUnsupported) {
+			t.Errorf("SetLowLatency = %v, want ErrUnsupported", err)
+		}
+		if _, err := p.RS485(); !errors.Is(err, serial.ErrUnsupported) {
+			t.Errorf("RS485 = %v, want ErrUnsupported", err)
+		}
+		return
 	}
 	if err := p.SetLowLatency(true); err != nil {
 		t.Errorf("SetLowLatency: %v", err)
