@@ -1,0 +1,66 @@
+{
+	"comment": "handmade from the standard sysfs layout: nRF52840 dongle with two CDC-ACM interfaces (device link is the USB interface), with udev by-id and by-path links",
+	"files": {
+		"sys/devices/pci0000:00/0000:00:14.0/usb1/1-2/idVendor": "1915\n",
+		"sys/devices/pci0000:00/0000:00:14.0/usb1/1-2/idProduct": "522a\n",
+		"sys/devices/pci0000:00/0000:00:14.0/usb1/1-2/serial": "20CAF0D96F54E92F\n",
+		"sys/devices/pci0000:00/0000:00:14.0/usb1/1-2/manufacturer": "Nordic Semiconductor\n",
+		"sys/devices/pci0000:00/0000:00:14.0/usb1/1-2/product": "nRF Sniffer for Bluetooth LE\n",
+		"sys/devices/pci0000:00/0000:00:14.0/usb1/1-2/1-2:1.0/bInterfaceNumber": "00\n",
+		"sys/devices/pci0000:00/0000:00:14.0/usb1/1-2/1-2:1.2/bInterfaceNumber": "02\n"
+	},
+	"links": {
+		"sys/class/tty/ttyACM0": "../../devices/pci0000:00/0000:00:14.0/usb1/1-2/1-2:1.0/tty/ttyACM0",
+		"sys/class/tty/ttyACM1": "../../devices/pci0000:00/0000:00:14.0/usb1/1-2/1-2:1.2/tty/ttyACM1",
+		"sys/devices/pci0000:00/0000:00:14.0/usb1/1-2/1-2:1.0/tty/ttyACM0/device": "../../../1-2:1.0",
+		"sys/devices/pci0000:00/0000:00:14.0/usb1/1-2/1-2:1.2/tty/ttyACM1/device": "../../../1-2:1.2",
+		"sys/devices/pci0000:00/0000:00:14.0/usb1/1-2/1-2:1.0/driver": "../../../../../../bus/usb/drivers/cdc_acm",
+		"sys/devices/pci0000:00/0000:00:14.0/usb1/1-2/1-2:1.2/driver": "../../../../../../bus/usb/drivers/cdc_acm",
+		"sys/devices/pci0000:00/0000:00:14.0/usb1/1-2/1-2:1.0/subsystem": "../../../../../../bus/usb",
+		"sys/devices/pci0000:00/0000:00:14.0/usb1/1-2/1-2:1.2/subsystem": "../../../../../../bus/usb",
+		"dev/serial/by-id/usb-Nordic_Semiconductor_nRF_Sniffer_for_Bluetooth_LE_20CAF0D96F54E92F-if00": "../../ttyACM0",
+		"dev/serial/by-id/usb-Nordic_Semiconductor_nRF_Sniffer_for_Bluetooth_LE_20CAF0D96F54E92F-if02": "../../ttyACM1",
+		"dev/serial/by-path/pci-0000:00:14.0-usb-0:2:1.0": "../../ttyACM0",
+		"dev/serial/by-path/pci-0000:00:14.0-usb-0:2:1.2": "../../ttyACM1"
+	},
+	"want": [
+		{
+			"Name": "ttyACM0",
+			"Path": "/dev/ttyACM0",
+			"Description": "nRF Sniffer for Bluetooth LE",
+			"Driver": "cdc_acm",
+			"Aliases": [
+				"/dev/serial/by-id/usb-Nordic_Semiconductor_nRF_Sniffer_for_Bluetooth_LE_20CAF0D96F54E92F-if00",
+				"/dev/serial/by-path/pci-0000:00:14.0-usb-0:2:1.0"
+			],
+			"USB": {
+				"VendorID": 6421,
+				"ProductID": 21034,
+				"SerialNumber": "20CAF0D96F54E92F",
+				"Manufacturer": "Nordic Semiconductor",
+				"Product": "nRF Sniffer for Bluetooth LE",
+				"Interface": 0,
+				"Location": "1-2:1.0"
+			}
+		},
+		{
+			"Name": "ttyACM1",
+			"Path": "/dev/ttyACM1",
+			"Description": "nRF Sniffer for Bluetooth LE",
+			"Driver": "cdc_acm",
+			"Aliases": [
+				"/dev/serial/by-id/usb-Nordic_Semiconductor_nRF_Sniffer_for_Bluetooth_LE_20CAF0D96F54E92F-if02",
+				"/dev/serial/by-path/pci-0000:00:14.0-usb-0:2:1.2"
+			],
+			"USB": {
+				"VendorID": 6421,
+				"ProductID": 21034,
+				"SerialNumber": "20CAF0D96F54E92F",
+				"Manufacturer": "Nordic Semiconductor",
+				"Product": "nRF Sniffer for Bluetooth LE",
+				"Interface": 2,
+				"Location": "1-2:1.2"
+			}
+		}
+	]
+}
