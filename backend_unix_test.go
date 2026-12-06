@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -209,9 +208,6 @@ func TestUnixHangup(t *testing.T) {
 }
 
 func TestUnixHangupWhileReading(t *testing.T) {
-	if runtime.GOOS == "openbsd" {
-		t.Skip("OpenBSD doesn't wake a pty slave's reader when the master closes")
-	}
 	p, m := openPair(t, Mode{BaudRate: 9600}, nil)
 	if err := p.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
