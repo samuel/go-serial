@@ -22,7 +22,8 @@ func TestBSDSpeedRange(t *testing.T) {
 		return // no larger int to try
 	}
 	// MaxUint32+9601 would truncate to 9600 in a uint32.
-	for _, rate := range []int{math.MaxInt32 + 1, math.MaxUint32 + 9601} {
+	for _, r := range []int64{math.MaxInt32 + 1, math.MaxUint32 + 9601} {
+		rate := int(r)
 		before := tio
 		if err := setSpeed(&tio, rate); !errors.Is(err, ErrUnsupported) {
 			t.Errorf("setSpeed(%d) = %v, want ErrUnsupported", rate, err)

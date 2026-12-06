@@ -21,8 +21,8 @@ targets=(
 	linux/ppc64 linux/ppc64le linux/s390x linux/mips linux/mipsle linux/mips64 linux/mips64le
 	darwin/amd64 darwin/arm64
 	windows/amd64 windows/386 windows/arm64
-	freebsd/amd64 freebsd/arm64
-	openbsd/amd64 openbsd/arm64
+	freebsd/amd64 freebsd/386 freebsd/arm freebsd/arm64
+	openbsd/amd64 openbsd/386 openbsd/arm openbsd/arm64
 )
 lint_goos=(linux darwin windows freebsd openbsd)
 
