@@ -1,4 +1,4 @@
-//go:build qemu && (linux || freebsd)
+//go:build qemu && (linux || freebsd || openbsd)
 
 package qemutest
 
@@ -24,32 +24,15 @@ func unplugFTDI(t *testing.T) {
 	qmp(t, "device_del", map[string]any{"id": "ftdi"})
 }
 
-func ftdiListed(t *testing.T) bool {
-	t.Helper()
-	ports, err := serial.Ports()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range ports {
-		if qemuFTDI.Match(p) {
-			return true
-		}
-	}
-	return false
-}
-
 func TestHotplug(t *testing.T) {
 	scenario(t, "hotplug")
-	if ftdiListed(t) {
+	if ftdiPath(t) != "" {
 		t.Fatal("USB serial port present before it was plugged in")
 	}
 
 	for i := range 2 {
 		plugFTDI(t)
-		p, err := serial.Open(usbPort(t).Path, serial.Mode{BaudRate: 115200})
-		if err != nil {
-			t.Fatal(err)
-		}
+		p := openUSB(t, usbPort(t), serial.Mode{BaudRate: 115200})
 		roundTrip(t, p, p, pattern(1024), 10*time.Second)
 
 		errc := make(chan error, 1)
@@ -72,6 +55,6 @@ func TestHotplug(t *testing.T) {
 		if err := p.Close(); err != nil {
 			t.Errorf("plug %d: Close after unplug: %v", i, err)
 		}
-		waitFor(t, "the port to leave the list", 10*time.Second, func() bool { return !ftdiListed(t) })
+		waitFor(t, "the port to go away", 10*time.Second, func() bool { return ftdiPath(t) == "" })
 	}
 }

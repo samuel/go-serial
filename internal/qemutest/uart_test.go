@@ -1,4 +1,4 @@
-//go:build qemu && (linux || freebsd)
+//go:build qemu && (linux || freebsd || openbsd)
 
 package qemutest
 
@@ -13,7 +13,7 @@ import (
 	"samuelks.com/serial"
 )
 
-// The uart scenario has one 16550 UART (pci-serial on Linux, isa-serial on FreeBSD) whose chardev
+// The uart scenario has one 16550 UART (pci-serial on Linux, isa-serial on the BSDs) whose chardev
 // is a UDP socket sending to itself, so everything the UART transmits comes back to its receiver.
 // QEMU's 16550 doesn't model the baud rate's timing.
 
@@ -48,7 +48,7 @@ func TestUARTSpeed(t *testing.T) {
 		}
 	}
 	// QEMU's 16550 has a 1.8432 MHz clock, so 115200 is the fastest rate. Linux falls back to
-	// the old rate for faster ones, which the readback catches, and FreeBSD returns EINVAL.
+	// the old rate for faster ones, which the readback catches, and the BSDs return EINVAL.
 	// (Rates in range are never refused: the 8250 driver reports the rate asked for, not the
 	// one its divisor makes.)
 	for _, rate := range []int{230400, 1000000} {

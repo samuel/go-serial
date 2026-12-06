@@ -1,4 +1,4 @@
-//go:build qemu && (linux || freebsd)
+//go:build qemu && (linux || freebsd || openbsd)
 
 package qemutest
 
@@ -88,7 +88,8 @@ func roundTrip(t *testing.T, w, r *serial.Port, data []byte, d time.Duration) {
 			for i < len(got) && got[i] == chunk[i] {
 				i++
 			}
-			t.Fatalf("received data differs at byte %d of %d", off+i, len(data))
+			t.Fatalf("received data differs at byte %d of %d: got % x, want % x",
+				off+i, len(data), got[i:min(i+16, len(got))], chunk[i:min(i+16, len(chunk))])
 		}
 	}
 }
