@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"regexp"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -152,9 +151,6 @@ func TestTerminal(t *testing.T) {
 }
 
 func TestTerminalHangup(t *testing.T) {
-	if runtime.GOOS == "openbsd" {
-		t.Skip("OpenBSD doesn't wake a pty slave's reader when the master closes")
-	}
 	tt := startTerm(t, config{})
 	if err := tt.master.Close(); err != nil {
 		t.Fatal(err)

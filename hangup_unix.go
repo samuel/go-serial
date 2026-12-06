@@ -1,7 +1,6 @@
-//go:build linux || darwin || openbsd
+//go:build linux || darwin
 
 package serial
 
-// hangupPoll is zero: a hangup wakes a blocked Read. (On OpenBSD a USB adapter detaching does,
-// but a pty's master closing doesn't.)
+// hangupPoll is zero: a hangup wakes a blocked Read.
 const hangupPoll = 0
