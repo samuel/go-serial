@@ -3,16 +3,16 @@
 # run-qemu-tests.sh — run the serial driver tests in QEMU VMs with qemu-test.
 #
 # The tests in internal/qemutest (build tag qemu) run against the kernel's serial drivers on
-# QEMU-emulated devices: the 8250 and ftdi_sio on Linux, uart and uftdi on FreeBSD. Each
-# scenario boots one VM with the devices it needs and sets SERIAL_QEMU_SCENARIO, so the other
-# scenarios' tests skip. No Linux or FreeBSD host and no hardware are needed; this runs from
-# macOS too.
+# QEMU-emulated devices: the 8250 and ftdi_sio on Linux, uart and uftdi on FreeBSD, com and
+# uftdi on OpenBSD. Each scenario boots one VM with the devices it needs and sets
+# SERIAL_QEMU_SCENARIO, so the other scenarios' tests skip. No Linux or BSD host and no hardware
+# are needed; this runs from macOS too.
 #
 # Scenarios:
-#   uart     one 16550 UART (pci-serial on Linux, isa-serial on FreeBSD) whose chardev is a UDP
+#   uart     one 16550 UART (pci-serial on Linux, isa-serial on the BSDs) whose chardev is a UDP
 #            socket sending to itself, so TX loops back to RX: data, speeds, queues, and on Linux
 #            modem lines (through the 8250's loopback mode)
-#   pair     two UARTs (pci-serial-2x on Linux, two isa-serial on FreeBSD) cross-connected
+#   pair     two UARTs (pci-serial-2x on Linux, two isa-serial on the BSDs) cross-connected
 #            through UDP chardevs: data both ways, XON/XOFF
 #   usb      qemu-xhci + usb-serial (an emulated FTDI FT232BM) with a UDP loopback chardev:
 #            enumeration, data, speeds through ftdi_sio or uftdi
@@ -27,15 +27,16 @@
 #   ./run-qemu-tests.sh -v                   # verbose qemu-test (boot console) output
 #   ./run-qemu-tests.sh -- -run TestHotplug
 #
-# Select scenarios with SCENARIOS (space-separated), guest OSes with OSES (linux, freebsd;
-# default linux), and architectures with ARCHES:
+# Select scenarios with SCENARIOS (space-separated), guest OSes with OSES (linux, freebsd,
+# openbsd; default linux), and architectures with ARCHES:
 #   SCENARIOS="uart pair" ./run-qemu-tests.sh
 #   ARCHES="amd64 arm64 ppc64 s390x" ./run-qemu-tests.sh
-#   OSES="linux freebsd" ARCHES="amd64 arm64" ./run-qemu-tests.sh
+#   OSES="linux freebsd openbsd" ARCHES="amd64 arm64" ./run-qemu-tests.sh
 # The script skips what a guest can't run: on Linux, s390x has no 8250, loong64's pci-serial
-# doesn't work, and the arm and riscv64 kernels have no ftdi_sio; FreeBSD has no driver for
-# pci-serial, so its UART scenarios need isa-serial and run only on amd64. FreeBSD guests are
-# amd64 and arm64 only.
+# doesn't work, and the arm and riscv64 kernels have no ftdi_sio. On the BSDs the UART scenarios
+# use isa-serial and run only on amd64: FreeBSD has no driver for pci-serial, OpenBSD has none
+# on arm64, and on amd64 edk2 takes a PCI UART as a console (see freebsd_scenario). BSD guests
+# are amd64 and arm64 only.
 #
 # The UDP chardevs use host ports from BASE_PORT (default: random in 40000-59999) upward.
 #
@@ -221,6 +222,53 @@ freebsd_scenario() {
 	esac
 }
 
+# openbsd_scenario ARCH SCENARIO
+openbsd_scenario() {
+	local arch="$1" s="$2"
+	case "$arch" in
+	amd64 | arm64) ;;
+	*)
+		RESULTS+=("SKIP  openbsd/$arch $s (no OpenBSD guest)")
+		return
+		;;
+	esac
+	case "$arch/$s" in
+	arm64/uart | arm64/pair)
+		RESULTS+=("SKIP  openbsd/$arch $s (no driver for pci-serial, no ISA bus)")
+		return
+		;;
+	esac
+	# The ISA UARTs are placed as on FreeBSD, and OpenBSD also finds them through ACPI.
+	case "$s" in
+	uart)
+		udp_loop lb
+		run openbsd "$arch" uart \
+			-qemu.arg "$chardev" \
+			-qemu.device isa-serial,chardev=lb,iobase=0x2a0,irq=3
+		;;
+	pair)
+		udp_pair
+		run openbsd "$arch" pair \
+			-qemu.arg "$chardev_a" -qemu.arg "$chardev_b" \
+			-qemu.device isa-serial,chardev=ca,iobase=0x2a0,irq=3 \
+			-qemu.device isa-serial,chardev=cb,iobase=0x2a8,irq=5
+		;;
+	usb)
+		udp_loop lb
+		run openbsd "$arch" usb \
+			-qemu.arg "$chardev" \
+			-qemu.device qemu-xhci,id=xhci \
+			-qemu.device usb-serial,bus=xhci.0,chardev=lb,always-plugged=on
+		;;
+	hotplug)
+		udp_loop hp
+		run openbsd "$arch" hotplug \
+			-qemu.arg "$chardev" \
+			-qemu.device qemu-xhci,id=xhci
+		;;
+	esac
+}
+
 for s in $SCENARIOS; do
 	case "$s" in
 	uart | pair | usb | hotplug) ;;
@@ -233,9 +281,9 @@ done
 
 for os in $OSES; do
 	case "$os" in
-	linux | freebsd) ;;
+	linux | freebsd | openbsd) ;;
 	*)
-		echo "error: unknown OS '$os' (valid: linux freebsd)" >&2
+		echo "error: unknown OS '$os' (valid: linux freebsd openbsd)" >&2
 		exit 2
 		;;
 	esac
