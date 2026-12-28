@@ -126,6 +126,26 @@ func (b *syncBuffer) Bytes() []byte {
 	return bytes.Clone(b.b.Bytes())
 }
 
+type deadlineReader interface {
+	io.Reader
+	SetReadDeadline(time.Time) error
+}
+
+// readFull reads len(want) bytes from r and checks them.
+func readFull(t *testing.T, r deadlineReader, want string) {
+	t.Helper()
+	if err := r.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, len(want))
+	if _, err := io.ReadFull(r, got); err != nil {
+		t.Fatalf("read %q: %v", got, err)
+	}
+	if string(got) != want {
+		t.Fatalf("read %q, want %q", got, want)
+	}
+}
+
 // eventually waits for cond.
 func eventually(t *testing.T, what string, cond func() bool) {
 	t.Helper()
@@ -395,14 +415,16 @@ func TestServe(t *testing.T) {
 			ds <- dev1
 			ds <- dev2
 			cfg := testConfig(t, false, ds)
-			cfg.replace = replace
+			if replace {
+				cfg.second = secondReplace
+			}
 			ln, err := net.Listen("tcp", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			served := make(chan error, 1)
-			go func() { served <- serve(ctx, cfg, ln) }()
+			go func() { served <- serve(ctx, cfg, ln, sessionStarter(cfg)) }()
 
 			c1, err := net.Dial("tcp", ln.Addr().String())
 			if err != nil {

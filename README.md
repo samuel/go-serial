@@ -74,6 +74,25 @@ they open a port.
   (`rfc2217://host:7000`) can change the baud rate and line settings, set DTR, RTS and break,
   purge buffers, and see the modem lines. The port opens when a client connects and reopens if
   the device is unplugged and comes back.
+  - `-connect host:port` connects to a server instead of listening, and reconnects when the
+    connection ends.
+  - `-second share` (raw only) serves any number of clients at once, up to `-max`: they all
+    receive what the port sends, and the port stays open while the bridge runs.
+  - `-pty link` (Unix, raw only) uses a new pseudo-terminal instead of a port and symlinks it
+    from `link`, so a program that expects a serial port talks to the network. The mode flags
+    set the pty's initial termios; changes the program makes aren't passed on.
+
+  The raw protocol matches remserial's, so either works on each end. To use a remote port as a
+  local one:
+
+  ```sh
+  serialbridge -listen :7000 -baud 9600 /dev/ttyUSB0      # on the machine with the port
+  serialbridge -connect host:7000 -pty /tmp/remoteserial  # where the program runs
+  ```
+
+  Connecting two ports over the network uses `-connect` with a port on one side. For a console
+  server, run one `serialbridge -second share` per port and reach each with `telnet host port`
+  or `nc`.
 
 ## Development
 

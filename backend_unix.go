@@ -151,7 +151,7 @@ func configureTTY(fd int, mode Mode, o *Options) (err error) {
 }
 
 // releaseExclusive clears TIOCEXCL after a failed open. Closing the fd doesn't clear it while
-// something else holds the tty open (another shared open, or a pty's master).
+// something else holds the tty open (another shared open, or a pty's primary).
 func releaseExclusive(fd int) {
 	_ = unix.IoctlSetInt(fd, unix.TIOCNXCL, 0) //nolint:errcheck // the setup error is the one to report
 }
@@ -204,7 +204,7 @@ func (b *unixBackend) Close() error {
 	b.closed.Store(true)
 	if b.exclusive {
 		// Linux keeps TIOCEXCL until the tty is released, which for some devices (such as a
-		// pty slave whose master is still open) outlives this fd.
+		// pty secondary whose primary is still open) outlives this fd.
 		_ = b.control(func(fd int) error { return unix.IoctlSetInt(fd, unix.TIOCNXCL, 0) }) //nolint:errcheck // best effort; closing anyway
 	}
 	return unwrapPathErr(b.f.Close())

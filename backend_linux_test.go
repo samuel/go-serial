@@ -121,7 +121,7 @@ func TestLinuxPtyExtras(t *testing.T) {
 }
 
 // TestLinuxSetupFailureReleasesExclusive checks that an open that fails after TIOCEXCL clears it.
-// The pty master keeps the tty alive, so the flag would outlast the failed open's fd.
+// The pty primary keeps the tty alive, so the flag would outlast the failed open's fd.
 func TestLinuxSetupFailureReleasesExclusive(t *testing.T) {
 	_, name := ptytest.Open(t)
 	on := true

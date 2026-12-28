@@ -5,9 +5,12 @@ package main
 import (
 	"bytes"
 	"context"
-	"io"
+	"errors"
+	"fmt"
+	"io/fs"
 	"net"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -15,26 +18,6 @@ import (
 	"samuelks.com/serial/internal/cli"
 	"samuelks.com/serial/internal/ptytest"
 )
-
-type deadlineReader interface {
-	io.Reader
-	SetReadDeadline(time.Time) error
-}
-
-// readFull reads len(want) bytes from r and checks them.
-func readFull(t *testing.T, r deadlineReader, want string) {
-	t.Helper()
-	if err := r.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	got := make([]byte, len(want))
-	if _, err := io.ReadFull(r, got); err != nil {
-		t.Fatalf("read %q: %v", got, err)
-	}
-	if string(got) != want {
-		t.Fatalf("read %q, want %q", got, want)
-	}
-}
 
 // stripModemNotify removes NOTIFY-MODEMSTATE reports, which ptys with modem lines (the BSDs')
 // send, from p.
@@ -70,7 +53,7 @@ func readTelnet(t *testing.T, c net.Conn, want string) {
 	}
 }
 
-// startPTYBridge serves a pty's slave on a loopback port and returns the pty master and a
+// startPTYBridge serves a pty's secondary on a loopback port and returns the pty primary and a
 // connected client.
 func startPTYBridge(t *testing.T, rfc2217 bool) (*os.File, net.Conn) {
 	t.Helper()
@@ -92,12 +75,12 @@ func startPTYBridge(t *testing.T, rfc2217 bool) (*os.File, net.Conn) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	served := make(chan error, 1)
-	go func() { served <- serve(ctx, cfg, ln) }()
+	go func() { served <- serve(ctx, cfg, ln, sessionStarter(cfg)) }()
 	c, err := net.Dial("tcp", ln.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
-	// OpenBSD's pty master reads EOF until the slave is open.
+	// OpenBSD's pty primary reads EOF until the secondary is open.
 	select {
 	case <-opened:
 	case <-time.After(5 * time.Second):
@@ -141,4 +124,123 @@ func TestPTYRFC2217(t *testing.T) {
 		t.Fatal(err)
 	}
 	readTelnet(t, c, "back\xff\xff")
+}
+
+// TestPTYChain connects a -pty bridge to a bridge serving another pty, as remserial's
+// "virtual local port for a remote port" setup does, and checks that a program can close and
+// reopen the linked pty.
+func TestPTYChain(t *testing.T) {
+	// The serving bridge's port is a pty; its primary stands in for the remote device.
+	remote, path := ptytest.Open(t)
+	sel := cli.Selector{Path: path}
+	srvCfg := testConfig(t, false, nil)
+	opened := make(chan struct{})
+	srvCfg.open = func(ctx context.Context, mode serial.Mode, opts *serial.Options) (device, error) {
+		p, err := sel.Open(ctx, mode, opts)
+		if err != nil {
+			return nil, err
+		}
+		close(opened)
+		return p, nil
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvCtx, srvCancel := context.WithCancel(t.Context())
+	served := make(chan error, 1)
+	go func() { served <- serve(srvCtx, srvCfg, ln, sessionStarter(srvCfg)) }()
+	defer func() {
+		srvCancel()
+		if err := <-served; err != nil {
+			t.Errorf("serve = %v", err)
+		}
+	}()
+
+	link := filepath.Join(t.TempDir(), "remote")
+	cfg := testConfig(t, false, nil)
+	mode := serial.Mode{BaudRate: 9600}
+	open := func(ctx context.Context) (stream, error) { return openPTY(ctx, link, mode) }
+	dev, err := open(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHub(cfg, open, dev)
+	ctx, cancel := context.WithCancel(t.Context())
+	go h.run(ctx)
+	looped := make(chan error, 1)
+	go func() {
+		var d net.Dialer
+		looped <- dialLoop(ctx, cfg, func(ctx context.Context) (net.Conn, error) {
+			return d.DialContext(ctx, "tcp", ln.Addr().String())
+		}, h.attach)
+	}()
+	// OpenBSD's pty primary reads EOF until the secondary is open.
+	select {
+	case <-opened:
+	case <-time.After(5 * time.Second):
+		t.Fatal("port not opened")
+	}
+
+	for i := range 2 {
+		prog, err := serial.Open(link, mode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg := fmt.Sprint("ping ", i)
+		if _, err := prog.Write([]byte(msg)); err != nil {
+			t.Fatal(err)
+		}
+		readFull(t, remote, msg)
+		msg = fmt.Sprint("pong ", i)
+		if _, err := remote.Write([]byte(msg)); err != nil {
+			t.Fatal(err)
+		}
+		readFull(t, prog, msg)
+		if err := prog.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cancel()
+	if err := <-looped; err != nil {
+		t.Errorf("dialLoop = %v", err)
+	}
+	<-h.done
+	if _, err := os.Lstat(link); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("link left behind: %v", err)
+	}
+}
+
+func TestCheckLink(t *testing.T) {
+	dir := t.TempDir()
+	if err := checkLink(filepath.Join(dir, "missing")); err != nil {
+		t.Errorf("missing link: %v", err)
+	}
+
+	stale := filepath.Join(dir, "stale")
+	if err := os.Symlink(filepath.Join(dir, "gone"), stale); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkLink(stale); err != nil {
+		t.Errorf("stale link: %v", err)
+	}
+	if _, err := os.Lstat(stale); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("stale link not removed: %v", err)
+	}
+
+	target := filepath.Join(dir, "target")
+	if err := os.WriteFile(target, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	live := filepath.Join(dir, "live")
+	if err := os.Symlink(target, live); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkLink(live); err == nil {
+		t.Error("live link accepted")
+	}
+	if err := checkLink(target); err == nil {
+		t.Error("regular file accepted")
+	}
 }

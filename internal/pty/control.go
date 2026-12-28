@@ -1,6 +1,6 @@
 //go:build linux || darwin || freebsd
 
-package ptytest
+package pty
 
 import "os"
 

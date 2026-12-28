@@ -17,7 +17,7 @@ import (
 	"samuelks.com/serial/internal/ptytest"
 )
 
-// openPair opens the slave side of a pty as a Port.
+// openPair opens the secondary side of a pty as a Port.
 func openPair(t *testing.T, mode Mode, o *Options) (*Port, *os.File) {
 	t.Helper()
 	m, name := ptytest.Open(t)
@@ -176,14 +176,14 @@ func TestUnixConcurrentReadWrite(t *testing.T) {
 	out := bytes.Repeat([]byte("0123456789abcdef"), size/16)
 
 	var wg sync.WaitGroup
-	// Port → master.
+	// Port → primary.
 	wg.Go(func() {
 		if _, err := p.Write(out); err != nil {
 			t.Error(err)
 		}
 	})
 	wg.Go(func() { readFull(t, m, out) })
-	// Master → port.
+	// Primary → port.
 	wg.Go(func() {
 		if _, err := m.Write(out); err != nil {
 			t.Error(err)

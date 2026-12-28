@@ -47,7 +47,7 @@ func waitFor(t *testing.T, b *syncBuffer, s string) {
 	}
 }
 
-// readUntil reads from the pty master until s has arrived.
+// readUntil reads from the pty primary until s has arrived.
 func readUntil(t *testing.T, m *os.File, s string) {
 	t.Helper()
 	if err := m.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
@@ -65,18 +65,18 @@ func readUntil(t *testing.T, m *os.File, s string) {
 }
 
 type termTest struct {
-	master *os.File
-	path   string
-	in     *io.PipeWriter
-	out    syncBuffer
-	log    syncBuffer
-	done   chan error
+	primary *os.File
+	path    string
+	in      *io.PipeWriter
+	out     syncBuffer
+	log     syncBuffer
+	done    chan error
 }
 
 func startTerm(t *testing.T, cfg config) *termTest {
 	t.Helper()
 	m, path := ptytest.Open(t)
-	tt := &termTest{master: m, path: path, done: make(chan error, 1)}
+	tt := &termTest{primary: m, path: path, done: make(chan error, 1)}
 	inR, inW := io.Pipe()
 	tt.in = inW
 	cfg.sel = cli.Selector{Path: path}
@@ -111,18 +111,18 @@ func (tt *termTest) wait(t *testing.T) {
 func TestTerminal(t *testing.T) {
 	tt := startTerm(t, config{omap: omapCRLF, imap: imapCR, echo: true})
 
-	if _, err := tt.master.Write([]byte("hello\r")); err != nil {
+	if _, err := tt.primary.Write([]byte("hello\r")); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, &tt.out, "hello\n")
 
 	tt.typeKeys(t, "hi\n")
-	readUntil(t, tt.master, "hi\r\n")
+	readUntil(t, tt.primary, "hi\r\n")
 	waitFor(t, &tt.out, "hello\nhi\n") // local echo
 
 	tt.typeKeys(t, "\x1dx")
 	waitFor(t, &tt.out, "[hex display on]\n")
-	if _, err := tt.master.Write([]byte("AB")); err != nil {
+	if _, err := tt.primary.Write([]byte("AB")); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, &tt.out, "00000000  41 42 ")
@@ -152,7 +152,7 @@ func TestTerminal(t *testing.T) {
 
 func TestTerminalHangup(t *testing.T) {
 	tt := startTerm(t, config{})
-	if err := tt.master.Close(); err != nil {
+	if err := tt.primary.Close(); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, &tt.out, "; waiting for the port]\n")
@@ -166,6 +166,6 @@ func TestTerminalEOF(t *testing.T) {
 	if err := tt.in.Close(); err != nil {
 		t.Fatal(err)
 	}
-	readUntil(t, tt.master, "bye\r")
+	readUntil(t, tt.primary, "bye\r")
 	tt.wait(t)
 }
