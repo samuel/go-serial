@@ -1,6 +1,9 @@
 // Command lsserial lists serial ports.
 //
 //	lsserial [-v | -json] [-usb] [-vid 0403] [-pid 6001] [-serial A12345]
+//
+// The output's path, or vid:pid[:serial] from its ID and SERIAL columns, selects the port in
+// serialterm and serialbridge.
 package main
 
 import (
@@ -17,31 +20,41 @@ import (
 	"samuelks.com/serial/internal/cli"
 )
 
+var help = cli.Help{
+	Name:    "lsserial",
+	Summary: "lsserial lists serial ports, with USB details where there are any.",
+	Usage:   []string{"[flags]"},
+	Details: `The table shows each port's path, driver, USB vendor:product ID, serial number and ` +
+		`description. The path, or vid:pid[:serial] from the ID and SERIAL columns, selects the ` +
+		`port in serialterm and serialbridge.`,
+	Examples: []cli.Example{
+		{Command: "lsserial -usb", Note: "only USB ports"},
+		{Command: "lsserial -vid 0403 -v", Note: "every field of the FTDI ports"},
+		{Command: "lsserial -json", Note: "all ports as JSON, for scripts"},
+	},
+	Groups: []cli.FlagGroup{
+		{Title: "output", Flags: []string{"v", "json"}},
+		{Title: "filters", Flags: []string{"usb", "vid", "pid", "serial"}},
+	},
+}
+
 func main() {
-	if err := run(os.Args[1:], os.Stdout, serial.Ports); err != nil {
-		fmt.Fprintln(os.Stderr, "lsserial:", err)
-		os.Exit(1)
-	}
+	cli.Main("lsserial", func() error { return run(os.Args[1:], os.Stdout, serial.Ports) })
 }
 
 func run(args []string, w io.Writer, list func() ([]serial.PortInfo, error)) error {
 	fs := flag.NewFlagSet("lsserial", flag.ContinueOnError)
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: lsserial [flags]") //nolint:errcheck // usage text
-		fs.PrintDefaults()
-	}
 	verbose := fs.Bool("v", false, "show every field")
 	asJSON := fs.Bool("json", false, "print JSON")
 	usbOnly := fs.Bool("usb", false, "only USB ports")
 	vid := fs.String("vid", "", "only ports with this USB vendor `ID` (hex)")
 	pid := fs.String("pid", "", "only ports with this USB product `ID` (hex)")
 	sn := fs.String("serial", "", "only ports with this USB serial `number`")
-	if err := fs.Parse(args); err != nil {
+	if err := help.Parse(fs, args, w); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
-		fs.Usage()
-		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+		return cli.UsageError(fmt.Sprintf("unexpected argument %q", fs.Arg(0)))
 	}
 	f := cli.Filter{USBOnly: *usbOnly, Serial: *sn}
 	var err error

@@ -9,7 +9,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -44,39 +43,50 @@ type config struct {
 	log    io.Writer // received data with timestamps; nil for none
 }
 
-func main() {
-	if err := runMain(); err != nil {
-		fmt.Fprintln(os.Stderr, "serialterm:", err)
-		os.Exit(1)
-	}
+var help = cli.Help{
+	Name:    "serialterm",
+	Summary: "serialterm is a terminal for a serial port.",
+	Usage:   []string{"[flags] [port]"},
+	Details: `port is a device path (/dev/ttyUSB0, COM3) or a USB vid:pid[:serial] such as 0403:6001; ` +
+		`lsserial lists them. With no port, serialterm opens the only USB serial port. If the ` +
+		`port goes away, serialterm waits and reopens it when it returns.
+
+Type Ctrl-] then a command key: q quits, b sets the baud rate, d and r toggle DTR and RTS, ` +
+		`k sends a break, s shows the port status, e and x toggle local echo and hex display, and ` +
+		`h or ? lists them. Type Ctrl-] twice to send it. -escape picks another key.`,
+	Examples: []cli.Example{
+		{Command: "serialterm", Note: "open the only USB serial port at 115200 baud"},
+		{Command: "serialterm -baud 9600 -omap crlf /dev/ttyUSB0", Note: "a device that wants CRLF line endings"},
+		{Command: "serialterm -hex -log capture.txt 0403:6001", Note: "show a hex dump and keep a timestamped log"},
+	},
+	Groups: []cli.FlagGroup{
+		{Title: "port", Flags: append(slices.Clone(cli.ModeFlagNames), cli.LineFlagNames...)},
+		{Title: "terminal", Flags: []string{"echo", "hex", "imap", "omap", "escape", "log"}},
+	},
 }
 
-func runMain() error {
+func main() {
+	cli.Main("serialterm", func() error { return runMain(os.Args[1:], os.Stdout) })
+}
+
+func runMain(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("serialterm", flag.ContinueOnError)
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: serialterm [flags] [path | vid:pid[:serial]]") //nolint:errcheck // usage text
-		fs.PrintDefaults()
-	}
 	var mf cli.ModeFlags
 	mf.Register(fs)
+	var lf cli.LineFlags
+	lf.Register(fs)
 	var cfg config
-	dtr := fs.Bool("dtr", true, "assert DTR on open (default: the driver's setting, usually on)")
-	rts := fs.Bool("rts", true, "assert RTS on open (default: the driver's setting, usually on)")
 	fs.BoolVar(&cfg.echo, "echo", false, "show typed characters")
 	fs.BoolVar(&cfg.hex, "hex", false, "show received data as a hex dump")
-	imap := fs.String("imap", "lf", "received line endings: lf, cr (CR ends a line), or raw (no translation)")
-	omap := fs.String("omap", "cr", "what Enter sends: cr, lf, or crlf")
+	imap := fs.String("imap", "lf", "received line `endings`: lf, cr (CR ends a line), or raw (no translation)")
+	omap := fs.String("omap", "cr", "line `ending` that Enter sends: cr, lf, or crlf")
 	escape := fs.String("escape", "]", "escape `key`: Ctrl and this character; empty for none")
 	logPath := fs.String("log", "", "append received data to `file`, with a timestamp on each line")
-	if err := fs.Parse(os.Args[1:]); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return nil
-		}
+	if err := help.Parse(fs, args, stdout); err != nil {
 		return err
 	}
 	if fs.NArg() > 1 {
-		fs.Usage()
-		return errors.New("too many arguments")
+		return cli.UsageError("too many arguments")
 	}
 	var err error
 	if cfg.mode, err = mf.Mode(); err != nil {
@@ -92,14 +102,7 @@ func runMain() error {
 		return err
 	}
 	cfg.sel = cli.ParseSelector(fs.Arg(0))
-	fs.Visit(func(f *flag.Flag) {
-		switch f.Name {
-		case "dtr":
-			cfg.dtr = dtr
-		case "rts":
-			cfg.rts = rts
-		}
-	})
+	cfg.dtr, cfg.rts = lf.DTR.Ptr(), lf.RTS.Ptr()
 	if *logPath != "" {
 		f, err := os.OpenFile(*logPath, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
 		if err != nil {

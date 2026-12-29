@@ -58,8 +58,9 @@ go install samuelks.com/serial/cmd/...@latest
 ```
 
 A port argument is a device path, a Windows name such as `COM3`, or a USB `vid:pid[:serial]`
-such as `0403:6001:A12345`. All three take `-baud`, `-data`, `-parity`, `-stop`, and `-flow` where
-they open a port.
+such as `0403:6001:A12345`. serialterm and serialbridge take `-baud`, `-data`, `-parity`,
+`-stop`, and `-flow`, and `-dtr`/`-rts` to set those lines on open (otherwise the driver's
+setting stays). Each command's `-h` describes it, with examples and its flags in groups.
 
 - `lsserial` lists ports as a table; `-v` shows every field, `-json` prints JSON, and `-usb`,
   `-vid`, `-pid`, and `-serial` filter.

@@ -30,6 +30,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -52,41 +53,65 @@ type config struct {
 	log      *slog.Logger
 }
 
-func main() {
-	if err := runMain(); err != nil {
-		fmt.Fprintln(os.Stderr, "serialbridge:", err)
-		os.Exit(1)
-	}
+var help = cli.Help{
+	Name: "serialbridge",
+	Summary: "serialbridge shares a serial port over TCP, or gives a local program a pty that " +
+		"reaches a port on another machine.",
+	Usage: []string{
+		"[flags] port",
+		"[flags] -pty link",
+	},
+	Details: `port is a device path (/dev/ttyUSB0, COM3) or a USB vid:pid[:serial] such as 0403:6001; ` +
+		`lsserial lists them. With -pty, the bridge makes a pseudo-terminal instead and links it ` +
+		`from link, so a program that opens link talks to the network.
+
+The bridge listens for clients, or with -connect connects to a server and reconnects when the ` +
+		`connection ends. With -protocol raw, the connection carries the port's data unchanged ` +
+		`(nc, socat). With rfc2217, the client also sets the baud rate, line settings and modem ` +
+		`lines (pyserial's rfc2217:// URLs). If the port goes away, the bridge reopens it when it ` +
+		`returns.`,
+	Examples: []cli.Example{
+		{Command: "serialbridge /dev/ttyUSB0", Note: "serve the port on :7000; connect with: nc host 7000"},
+		{Command: "serialbridge -protocol rfc2217 0403:6001", Note: "clients set the baud rate and lines themselves (pyserial: rfc2217://host:7000)"},
+		{Command: "serialbridge -second share -max 4 /dev/ttyUSB0", Note: "up to 4 clients at once; all of them see what the port sends"},
+		{Command: "serialbridge -connect host:7000 -pty /tmp/remoteserial", Note: "programs that open /tmp/remoteserial use the port served on host"},
+	},
+	Groups: []cli.FlagGroup{
+		{Title: "network", Flags: []string{"listen", "connect", "protocol", "retry"}},
+		{Title: "clients", Flags: []string{"second", "max"}},
+		{Title: "port (with -pty, the pty's initial settings)", Flags: append(append([]string{"pty"}, cli.ModeFlagNames...), cli.LineFlagNames...)},
+		{Title: "other", Flags: []string{"v"}},
+	},
 }
 
-func runMain() error {
+func main() {
+	cli.Main("serialbridge", func() error { return runMain(os.Args[1:], os.Stdout, os.Stderr) })
+}
+
+func runMain(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("serialbridge", flag.ContinueOnError)
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: serialbridge [flags] path | vid:pid[:serial]") //nolint:errcheck // usage text
-		fmt.Fprintln(fs.Output(), "       serialbridge [flags] -pty link")               //nolint:errcheck // usage text
-		fs.PrintDefaults()
-	}
 	var mf cli.ModeFlags
 	mf.Register(fs)
+	var lf cli.LineFlags
+	lf.Register(fs)
 	addr := fs.String("listen", ":7000", "TCP `address` to listen on")
-	connect := fs.String("connect", "", "connect to the server at `address` instead of listening, and reconnect when the connection ends")
-	ptyLink := fs.String("pty", "", "use a new pty instead of a port, linked from `path` (raw protocol only)")
+	connect := fs.String("connect", "", "connect to the server at `address` instead of listening; reconnect when the connection ends")
+	ptyLink := fs.String("pty", "", "use a new pty linked from `path` instead of a port (raw protocol only)")
 	proto := fs.String("protocol", "raw", "`protocol`: raw or rfc2217")
-	second := fs.String("second", "reject", "what to do when a second client connects: reject, replace, or share (raw protocol only)")
-	maxClients := fs.Int("max", 0, "with -second share, the most clients at once (0: no limit)")
-	dtr := fs.Bool("dtr", true, "assert DTR on open (default: the driver's setting, usually on)")
-	rts := fs.Bool("rts", true, "assert RTS on open (default: the driver's setting, usually on)")
-	retry := fs.Duration("retry", time.Second, "how often to try opening a missing port or connecting to the server")
+	second := fs.String("second", "reject", "client `policy`: reject (refuse a second client), replace (drop the first), or share (serve all of them; raw protocol only)")
+	maxClients := fs.Int("max", 0, "with -second share, allow at most `n` clients at once (default: no limit)")
+	retry := fs.Duration("retry", time.Second, "how often to retry opening the port or connecting to the server")
 	verbose := fs.Bool("v", false, "log debug messages")
-	if err := fs.Parse(os.Args[1:]); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return nil
-		}
+	if len(args) == 0 {
+		help.Print(stderr, fs)
+		return cli.ErrUsageShown
+	}
+	if err := help.Parse(fs, args, stdout); err != nil {
 		return err
 	}
 	set := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
-	cfg := config{retry: *retry, max: *maxClients}
+	cfg := config{retry: *retry, max: *maxClients, dtr: lf.DTR.Ptr(), rts: lf.RTS.Ptr()}
 	var err error
 	if cfg.mode, err = mf.Mode(); err != nil {
 		return err
@@ -96,7 +121,7 @@ func runMain() error {
 	case "rfc2217":
 		cfg.rfc2217 = true
 	default:
-		return fmt.Errorf("unknown -protocol %q", *proto)
+		return cli.UsageError(fmt.Sprintf("unknown -protocol %q", *proto))
 	}
 	switch *second {
 	case "reject":
@@ -105,33 +130,25 @@ func runMain() error {
 	case "share":
 		cfg.second = secondShare
 	default:
-		return fmt.Errorf("unknown -second %q", *second)
-	}
-	if set["dtr"] {
-		cfg.dtr = dtr
-	}
-	if set["rts"] {
-		cfg.rts = rts
+		return cli.UsageError(fmt.Sprintf("unknown -second %q", *second))
 	}
 	switch {
 	case *ptyLink != "" && fs.NArg() != 0:
-		fs.Usage()
-		return errors.New("-pty takes no port")
+		return cli.UsageError("-pty takes no port")
 	case *ptyLink == "" && fs.NArg() != 1:
-		fs.Usage()
-		return errors.New("need one port")
+		return cli.UsageError("need one port, or -pty link")
 	case *ptyLink != "" && !ptySupported:
 		return errors.New("-pty needs a Unix system")
-	case *ptyLink != "" && (set["dtr"] || set["rts"]):
-		return errors.New("-dtr and -rts don't apply to -pty")
+	case *ptyLink != "" && lf.Given():
+		return cli.UsageError("-dtr and -rts don't apply to -pty")
 	case cfg.rfc2217 && (*ptyLink != "" || cfg.second == secondShare):
-		return errors.New("-pty and -second share need -protocol raw")
+		return cli.UsageError("-pty and -second share need -protocol raw")
 	case *connect != "" && (set["listen"] || set["second"] || set["max"]):
-		return errors.New("-listen, -second and -max don't apply to -connect")
+		return cli.UsageError("-listen, -second and -max don't apply to -connect")
 	case set["max"] && cfg.second != secondShare:
-		return errors.New("-max needs -second share")
+		return cli.UsageError("-max needs -second share")
 	case cfg.max < 0:
-		return errors.New("-max must not be negative")
+		return cli.UsageError("-max must not be negative")
 	}
 
 	level := slog.LevelInfo

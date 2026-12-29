@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"flag"
+	"strings"
 	"testing"
 
 	"samuelks.com/serial"
@@ -78,6 +81,13 @@ func TestOutput(t *testing.T) {
 		if b.String() != tt.want {
 			t.Errorf("%v:\n%s\nwant:\n%s", tt.args, b.String(), tt.want)
 		}
+	}
+}
+
+func TestHelp(t *testing.T) {
+	var b bytes.Buffer
+	if err := run([]string{"-h"}, &b, list); !errors.Is(err, flag.ErrHelp) || !strings.Contains(b.String(), "examples:") {
+		t.Errorf("-h: %v\n%s", err, b.String())
 	}
 }
 
